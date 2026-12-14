@@ -37,6 +37,26 @@ def nowarning_tempnam(*args, **kw):
     return os.tempnam(*args, **kw)
 
 
+def egg_metadata(egg_spec, name):
+    """Return the install location of the distribution named by egg_spec
+    and the lines of its metadata file name (None if there is no such
+    file)."""
+    try:
+        from importlib.metadata import distribution
+    except ImportError:  # Python < 3.8
+        import pkg_resources
+        dist = pkg_resources.get_distribution(egg_spec)
+        if not dist.has_metadata(name):
+            return dist.location, None
+        return dist.location, list(dist.get_metadata_lines(name))
+    dist = distribution(re.split(r'[\s<>=!~;\[]', egg_spec, 1)[0])
+    location = str(dist.locate_file(''))
+    text = dist.read_text(name)
+    if text is None:
+        return location, None
+    return location, text.splitlines()
+
+
 class SQLObjectVersionTable(sqlobject.SQLObject):
     """
     This table is used to store information about the database and
@@ -501,7 +521,7 @@ class Command(with_metaclass(DeclarativeMeta, object)):
 
     def classes_from_egg(self, egg_spec):
         modules = []
-        dist, conf = self.config_from_egg(egg_spec, warn_no_sqlobject=True)
+        location, conf = self.config_from_egg(egg_spec, warn_no_sqlobject=True)
         for mod in conf.get('db_module', '').split(','):
             mod = mod.strip()
             if not mod:
@@ -513,22 +533,21 @@ class Command(with_metaclass(DeclarativeMeta, object)):
         return modules
 
     def load_options_from_egg(self, egg_spec):
-        dist, conf = self.config_from_egg(egg_spec)
+        location, conf = self.config_from_egg(egg_spec)
         if (hasattr(self.options, 'output_dir')
                 and not self.options.output_dir and conf.get('history_dir')):
             dir = conf['history_dir']
-            dir = dir.replace('$base', dist.location)
+            dir = dir.replace('$base', location)
             self.options.output_dir = dir
 
     def config_from_egg(self, egg_spec, warn_no_sqlobject=True):
-        import pkg_resources
-        dist = pkg_resources.get_distribution(egg_spec)
-        if not dist.has_metadata('sqlobject.txt'):
+        location, lines = egg_metadata(egg_spec, 'sqlobject.txt')
+        if lines is None:
             if warn_no_sqlobject:
                 print('No sqlobject.txt in %s egg info' % egg_spec)
             return None, {}
         result = {}
-        for line in dist.get_metadata_lines('sqlobject.txt'):
+        for line in lines:
             line = line.strip()
             if not line or line.startswith('#'):
                 continue
@@ -538,7 +557,7 @@ class Command(with_metaclass(DeclarativeMeta, object)):
                 print('Warning: %s appears more than once '
                       'in sqlobject.txt' % name)
             result[name.strip().lower()] = value.strip()
-        return dist, result
+        return location, result
 
     def command(self):
         raise NotImplementedError
